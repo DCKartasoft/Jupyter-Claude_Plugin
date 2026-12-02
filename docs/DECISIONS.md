@@ -330,3 +330,22 @@ Rationale: Bedrock invocation logs record the execution role ARN, not the indivi
 Category: architecture
 `on_start_federated.sh` step 9b reads `~/SageMaker/config/jcf-system-prompt.md` (synced from `s3://.../files/<WORKLOAD_NAME>/Config/`) and, if present, appends `c.ClaudeExtensionApp.system_prompt = """..."""` into the `[jcf-begin]/[jcf-end]` block in `jupyter_server_config.py`. The file is optional — if absent the plugin uses its built-in default. `Wl_template/Config/jcf-system-prompt.md` contains the base template with `<<MF>>` and `<<PAMF>><<VER>>` placeholders; each deployed workload gets a concrete copy in its `Config/` folder for customisation.
 Rationale: allows each workload to carry a tailored system prompt (dataset locations, conventions, domain context) without plugin code changes. Prompt is live-updatable by editing the S3 file and restarting the instance — no redeploy needed.
+
+## [2026-10-26 10:00] Model IDs updated to Claude 5 family + JSON override file
+
+Category: architecture
+Updated all default model IDs from Claude 4 to the Claude 5 family across `config.py` and `plugin.json`. Added `default_fable_model` trait (was referenced in `initialize_settings` but never defined — live `AttributeError`). Introduced `_models_json()` helper that reads `~/.jupyter/jupyter_claude_models.json` at startup; all four tier defaults (`fable`, `opus`, `sonnet`, `haiku`) and the Anthropic-direct `model` default resolve from this file first, falling back to hardcoded Claude 5 IDs. The Anthropic-direct default changed from `claude-opus-4-8` to `claude-opus-latest` so it tracks the current model without requiring package updates.
+New defaults: `direct=claude-opus-latest`, `fable=us.anthropic.claude-fable-5-1`, `opus=us.anthropic.claude-opus-5-5`, `sonnet=us.anthropic.claude-sonnet-5-5`, `haiku=us.anthropic.claude-haiku-5-5`.
+Rationale: Claude 5 family is current; Fable adds a new frontier tier. JSON config file decouples model ID updates from package redistribution — drop `~/.jupyter/jupyter_claude_models.json` on a SageMaker instance to switch all model IDs without reinstalling or redeploying the plugin.
+
+## [2026-10-27] AWS region configurable via models JSON
+
+Category: architecture
+`aws_region` now defaults from the `aws_region` key in `~/.jupyter/jupyter_claude_models.json` (fallback `us-east-1`) via an `@default` hook, like the model IDs. The JSON file takes precedence over explicit traits in `jupyter_server_config.py`: `initialize_settings` applies its keys (`direct`, `aws_region`, `fable`, `opus`, `sonnet`, `haiku`) over the trait values, so a stale server config cannot silently override the per-machine region or models.
+Rationale: data sovereignty — the region (and matching inference-profile prefix) must be settable per machine without redeploying the package.
+
+## [2026-10-27] Dynamic model-picker tiers via `tiers` in models JSON
+
+Category: architecture
+Added `available_tiers` (JSON key `tiers`) controlling which tiers the panel offers. Server sends `available_tiers` in the `ready` message; UI renders only those; `set_tier` rejects others. Tier names stay fixed (fable/opus/sonnet/haiku); default is opus/sonnet/haiku with `fable` opt-in; if `main_model_tier` is not allowed, fall back to sonnet → haiku → opus → fable. Also completed the half-added Fable tier (`tier_models()` in config.py replaces duplicated maps in agent.py/chat_handler.py; previously `main_model_tier="fable"` raised `KeyError`).
+Rationale: hide models not available in a region/account (data sovereignty, access). Alternative considered: free-form model list with custom labels — more flexible but a larger protocol/settings change.

@@ -1,5 +1,13 @@
+import json
+from pathlib import Path
+
 from jupyter_server.extension.application import ExtensionApp
-from traitlets import Bool, Enum, Int, List, Unicode
+from traitlets import Bool, Enum, Int, List, Unicode, default
+
+
+ALL_TIERS = ["fable", "opus", "sonnet", "haiku"]
+# Fable is opt-in: it may not be available in every region/account.
+DEFAULT_TIERS = ["opus", "sonnet", "haiku"]
 
 
 class ClaudeExtensionApp(ExtensionApp):
@@ -15,18 +23,27 @@ class ClaudeExtensionApp(ExtensionApp):
     )
 
     model = Unicode(
-        "claude-opus-4-8",
         config=True,
         help="Model identifier. For `anthropic` backend, use a plain model name "
-        "(e.g. `claude-opus-4-8`). For `bedrock`, use a cross-region inference "
-        "profile ID (e.g. `us.anthropic.claude-opus-4-8`).",
+        "(e.g. `claude-opus-latest`). For `bedrock`, use a cross-region inference "
+        "profile ID (e.g. `us.anthropic.claude-opus-5-5`).",
     )
 
+    @default("model")
+    def _default_model(self):
+        return self._models_json().get("direct", "claude-opus-latest")
+
     aws_region = Unicode(
-        "us-east-1",
         config=True,
-        help="AWS region for the Bedrock backend. Ignored when backend is `anthropic`.",
+        help="AWS region for the Bedrock backend. Ignored when backend is `anthropic`. "
+        "Defaults to `aws_region` in jupyter_claude_models.json, else `us-east-1`. "
+        "Must match the inference-profile prefix of the model IDs (e.g. `eu-` "
+        "profiles for EU regions) to keep inference within the intended geography.",
     )
+
+    @default("aws_region")
+    def _default_aws_region(self):
+        return self._models_json().get("aws_region", "us-east-1")
 
     aws_profile = Unicode(
         "",
@@ -38,29 +55,48 @@ class ClaudeExtensionApp(ExtensionApp):
         "`anthropic`.",
     )
 
+    default_fable_model = Unicode(
+        config=True,
+        help="Bedrock inference-profile ID for the Fable tier. Used only when "
+        "backend is `bedrock`.",
+    )
+
+    @default("default_fable_model")
+    def _default_fable_model(self):
+        return self._models_json().get("fable", "us.anthropic.claude-fable-5-1")
+
     default_opus_model = Unicode(
-        "us.anthropic.claude-opus-4-7",
         config=True,
         help="Bedrock inference-profile ID for the Opus tier. Used only when "
         "backend is `bedrock`.",
     )
 
+    @default("default_opus_model")
+    def _default_opus_model(self):
+        return self._models_json().get("opus", "us.anthropic.claude-opus-5-5")
+
     default_sonnet_model = Unicode(
-        "us.anthropic.claude-sonnet-4-6",
         config=True,
         help="Bedrock inference-profile ID for the Sonnet tier. Used only when "
         "backend is `bedrock`.",
     )
 
+    @default("default_sonnet_model")
+    def _default_sonnet_model(self):
+        return self._models_json().get("sonnet", "us.anthropic.claude-sonnet-5-5")
+
     default_haiku_model = Unicode(
-        "us.anthropic.claude-haiku-4-5-20251001-v1:0",
         config=True,
         help="Bedrock inference-profile ID for the Haiku tier. Used only when "
         "backend is `bedrock`.",
     )
 
+    @default("default_haiku_model")
+    def _default_haiku_model(self):
+        return self._models_json().get("haiku", "us.anthropic.claude-haiku-5-5")
+
     main_model_tier = Enum(
-        ["opus", "sonnet", "haiku"],
+        ["fable", "opus", "sonnet", "haiku"],
         default_value="sonnet",
         config=True,
         help="Which tier the main conversation model runs on. `opus` is "
@@ -69,6 +105,18 @@ class ClaudeExtensionApp(ExtensionApp):
         "corresponding default_{tier}_model. On Anthropic direct this is "
         "ignored — use the `model` trait instead.",
     )
+
+    available_tiers = List(
+        Unicode(),
+        config=True,
+        help="Tiers offered in the model picker and accepted by tier switching. "
+        "Subset of fable/opus/sonnet/haiku. Defaults to `tiers` in "
+        "jupyter_claude_models.json, else opus/sonnet/haiku.",
+    )
+
+    @default("available_tiers")
+    def _default_available_tiers(self):
+        return self._models_json().get("tiers", DEFAULT_TIERS)
 
     system_prompt = Unicode(
         "You are a helpful assistant collaborating with a data scientist inside "
@@ -176,14 +224,71 @@ class ClaudeExtensionApp(ExtensionApp):
         "stacks in us-east-2).",
     )
 
+    def allowed_tiers(self):
+        """Validated `available_tiers`, in canonical order; falls back to the default."""
+        wanted = self.available_tiers if isinstance(self.available_tiers, list) else []
+        allowed = [t for t in ALL_TIERS if t in wanted]
+        return allowed or list(DEFAULT_TIERS)
+
+    def tier_models(self):
+        """Map tier name -> Bedrock inference-profile ID."""
+        return {
+            "fable": self.default_fable_model,
+            "opus": self.default_opus_model,
+            "sonnet": self.default_sonnet_model,
+            "haiku": self.default_haiku_model,
+        }
+
+    def _models_json(self):
+        try:
+            from jupyter_core.paths import jupyter_config_dir
+            path = Path(jupyter_config_dir()) / "jupyter_claude_models.json"
+        except Exception:
+            path = Path.home() / ".jupyter" / "jupyter_claude_models.json"
+        if path.exists():
+            try:
+                return json.loads(path.read_text())
+            except Exception:
+                self.log.warning("jupyter_claude: failed to parse %s", path)
+        return {}
+
+    # jupyter_claude_models.json key -> trait it overrides.
+    _MODELS_JSON_TRAITS = {
+        "direct": "model",
+        "aws_region": "aws_region",
+        "fable": "default_fable_model",
+        "opus": "default_opus_model",
+        "sonnet": "default_sonnet_model",
+        "haiku": "default_haiku_model",
+    }
+
     def initialize_settings(self):
+        # The models JSON wins over traits set in jupyter_server_config.py, so a
+        # stale config file cannot silently override the per-machine region/models.
+        for key, value in self._models_json().items():
+            trait = self._MODELS_JSON_TRAITS.get(key)
+            if trait and isinstance(value, str) and value:
+                setattr(self, trait, value)
+        if "tiers" in self._models_json():
+            self.available_tiers = self._models_json()["tiers"]
+        allowed = self.allowed_tiers()
+        if self.main_model_tier not in allowed:
+            # Prefer the balanced/cheap tiers when falling back.
+            fallback = next(t for t in ("sonnet", "haiku", "opus", "fable") if t in allowed)
+            self.log.warning(
+                "jupyter_claude: main_model_tier=%r is not in available tiers %s; "
+                "using %r",
+                self.main_model_tier, allowed, fallback,
+            )
+            self.main_model_tier = fallback
         self.settings["jclaude_config"] = self
         if self.backend == "bedrock":
             self.log.info(
                 "jupyter_claude configured: backend=bedrock region=%s profile=%s "
-                "opus=%s sonnet=%s haiku=%s",
+                "fable=%s opus=%s sonnet=%s haiku=%s",
                 self.aws_region,
                 self.aws_profile or "<from process env>",
+                self.default_fable_model,
                 self.default_opus_model,
                 self.default_sonnet_model,
                 self.default_haiku_model,
