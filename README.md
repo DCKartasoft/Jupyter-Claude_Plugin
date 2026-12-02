@@ -4,7 +4,7 @@ A JupyterLab extension enabling collaborative development between users and Clau
 
 > **Status:** early development, scaffold phase complete. See [docs/PLAN.md](docs/PLAN.md) for the implementation plan and [docs/DECISIONS.md](docs/DECISIONS.md) for the decision log.
 
-![Jupyter Claude Plugin](Jupyter-%20Claude%20plugin.jpg)
+![Jupyter Claude Plugin](<Jupyter-%20Claude%20plugin.jpg>)
 
 ## Features (v1)
 
@@ -30,7 +30,7 @@ A JupyterLab extension enabling collaborative development between users and Clau
 pip install --pre jupyter-claude-plugin
 ```
 
-`--pre` is required for alpha releases (currently `0.1.0a1`). Runtime dependencies (`claude-agent-sdk`, `jupyter-mcp-server`, `jupyter-collaboration`) are pulled in automatically. See [docs/USER_GUIDE.md](docs/USER_GUIDE.md) for backend configuration and usage.
+`--pre` is required for alpha releases (currently `0.1.0a6`). The runtime dependency `claude-agent-sdk` is pulled in automatically. `jupyter-mcp-server` (needed for Claude to read and edit notebook cells) is optional: install it with `pip install --pre "jupyter-claude-plugin[mcp-server]"`, or run it in a separate environment as described in [docs/SAGEMAKER_SETUP.md](docs/SAGEMAKER_SETUP.md). See [docs/USER_GUIDE.md](docs/USER_GUIDE.md) for backend configuration and usage.
 
 ## Development install (from source)
 
@@ -97,16 +97,35 @@ To set the AWS region and model IDs for a machine without reinstalling the plugi
   "opus": "us.anthropic.claude-opus-5-5",
   "sonnet": "us.anthropic.claude-sonnet-5-5",
   "haiku": "us.anthropic.claude-haiku-5-5",
-  "tiers": ["opus", "sonnet", "haiku"]
+  "tiers": ["haiku", "sonnet", "opus"]
 }
 ```
 
-| Key | Overrides | Used when |
-|---|---|---|
-| `aws_region` | `aws_region` | Bedrock backend |
-| `direct` | `model` | Anthropic direct backend |
-| `fable`, `opus`, `sonnet`, `haiku` | `default_<tier>_model` | Bedrock backend (inference-profile IDs) |
-| `tiers` | `available_tiers` | Bedrock backend — which tiers appear in the model picker and can be selected |
+or run the following script:
+
+```bash
+cat > ~/.jupyter/jupyter_claude_models.json <<'EOF'
+{
+  "aws_region": "us-east-2",
+  "direct": "claude-opus-latest",
+  "fable": "us.anthropic.claude-fable-5-1",
+  "opus": "us.anthropic.claude-opus-5-5",
+  "sonnet": "us.anthropic.claude-sonnet-5-5",
+  "haiku": "us.anthropic.claude-haiku-5-5",
+  "tiers": ["haiku", "sonnet", "opus", "fable"]
+}
+EOF
+```
+
+
+| Key                                        | Overrides                | Used when                                                                     |
+| ------------------------------------------ | ------------------------ | ----------------------------------------------------------------------------- |
+| `aws_region`                             | `aws_region`           | Bedrock backend                                                               |
+| `direct`                                 | `model`                | Anthropic direct backend                                                      |
+| `fable`, `opus`, `sonnet`, `haiku` | `default_<tier>_model` | Bedrock backend (inference-profile IDs)                                       |
+| `tiers`                                  | `available_tiers`      | Bedrock backend — which tiers appear in the model picker and can be selected |
+
+
 
 - All keys are optional; omitted keys fall back to the built-in defaults.
 - `tiers` controls the model picker: only listed tiers are shown and accepted. Valid names are `fable`, `opus`, `sonnet`, `haiku`; unknown names are ignored. Default is `["opus", "sonnet", "haiku"]` — `fable` is opt-in. If `main_model_tier` isn't in the list, the plugin falls back to `sonnet`, then `haiku`, `opus`, `fable` (whichever is first allowed) and logs a warning.
